@@ -7,6 +7,13 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use tauri::{AppHandle, Emitter};
 
+// Trim first 200ms to remove start sound that may be recorded through system audio loopback
+const TRIM_START_MS: u32 = 200;
+// Minimum audio duration (ms) to be considered valid (not silent)
+const MIN_DURATION_MS: u32 = 300;
+// RMS threshold below which audio is considered silent
+const SILENCE_RMS_THRESHOLD: f32 = 0.008;
+
 pub struct RecordedAudio {
     pub samples: Vec<f32>,
     pub sample_rate: u32,
@@ -41,10 +48,19 @@ impl AudioRecorder {
             return Ok(());
         }
 
+        // Check device availability BEFORE spawning thread and setting is_recording
+        let host = cpal::default_host();
+        let device = host.default_input_device()
+            .context("没有可用的麦克风设备，请连接麦克风后重试")?;
+        
+        // Verify we can get the device config
+        let _config = device.default_input_config()
+            .context("无法获取麦克风配置，请检查麦克风设置")?;
+
         let (cmd_tx, cmd_rx) = mpsc::channel::<Cmd>();
         let is_recording = self.is_recording.clone();
 
-        // Mark as recording before spawning thread to prevent double-start
+        // Mark as recording AFTER device check passes
         *is_recording.lock().unwrap() = true;
 
         // Build stream on worker thread so Stream doesn't need Send
@@ -133,8 +149,17 @@ impl AudioRecorder {
                         // Drain remaining audio before returning
                         drain_audio(&audio_rx, &mut buffer, &app_handle);
                         *is_recording.lock().unwrap() = false;
+                        
+                        // Trim the first TRIM_START_MS to remove start sound
+                        let trim_samples = (sample_rate * TRIM_START_MS / 1000) as usize;
+                        let trimmed_samples = if buffer.len() > trim_samples {
+                            buffer[trim_samples..].to_vec()
+                        } else {
+                            buffer.clone()
+                        };
+                        
                         let audio = RecordedAudio {
-                            samples: std::mem::take(&mut buffer),
+                            samples: trimmed_samples,
                             sample_rate,
                         };
                         let _ = reply.send(audio);
@@ -234,4 +259,29 @@ pub fn encode_wav(audio: &RecordedAudio) -> Result<Vec<u8>> {
         writer.finalize()?;
     }
     Ok(cursor.into_inner())
+}
+
+/// Check if audio has meaningful content (not just silence/noise).
+/// Returns true if the audio should be transcribed.
+pub fn is_audio_valid(audio: &RecordedAudio) -> bool {
+    // Check minimum duration
+    let duration_ms = (audio.samples.len() as u64 * 1000) / audio.sample_rate as u64;
+    if duration_ms < MIN_DURATION_MS as u64 {
+        log::info!("Audio too short: {}ms (min: {}ms)", duration_ms, MIN_DURATION_MS);
+        return false;
+    }
+    
+    // Calculate RMS of the entire audio
+    if audio.samples.is_empty() {
+        return false;
+    }
+    let sum_sq: f32 = audio.samples.iter().map(|s| s * s).sum();
+    let rms = (sum_sq / audio.samples.len() as f32).sqrt();
+    
+    if rms < SILENCE_RMS_THRESHOLD {
+        log::info!("Audio is silent: RMS={:.4} (threshold: {})", rms, SILENCE_RMS_THRESHOLD);
+        return false;
+    }
+    
+    true
 }

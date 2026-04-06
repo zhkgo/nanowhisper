@@ -9,6 +9,8 @@ pub struct AppSettings {
     pub api_key: String,
     #[serde(default)]
     pub gemini_api_key: String,
+    #[serde(default)]
+    pub siliconflow_api_key: String,
     #[serde(default = "default_model")]
     pub model: String,
     #[serde(default = "default_language")]
@@ -21,6 +23,17 @@ pub struct AppSettings {
     pub overlay_rx: Option<f64>,
     #[serde(default)]
     pub overlay_ry: Option<f64>,
+    /// Custom vocabulary for Whisper prompt (names, terms, etc.)
+    /// Only used with OpenAI provider
+    #[serde(default)]
+    pub custom_vocabulary: String,
+    /// Maximum number of history entries to keep (0 = unlimited)
+    #[serde(default = "default_history_limit")]
+    pub history_limit: u32,
+}
+
+fn default_history_limit() -> u32 {
+    100 // Default to 100 entries
 }
 
 fn default_provider() -> String {
@@ -48,12 +61,15 @@ impl Default for AppSettings {
             provider: default_provider(),
             api_key: default_api_key(),
             gemini_api_key: String::new(),
+            siliconflow_api_key: String::new(),
             model: default_model(),
             language: default_language(),
             shortcut: default_shortcut(),
             sound_enabled: default_sound_enabled(),
             overlay_rx: None,
             overlay_ry: None,
+            custom_vocabulary: String::new(),
+            history_limit: default_history_limit(),
         }
     }
 }

@@ -71,6 +71,9 @@ pub async fn validate_api_key(app: AppHandle, api_key: String, provider: String)
         "gemini" => crate::transcribe::validate_gemini_api_key(&client, &api_key)
             .await
             .map_err(|e| e.to_string()),
+        "siliconflow" => crate::transcribe::validate_siliconflow_api_key(&client, &api_key)
+            .await
+            .map_err(|e| e.to_string()),
         _ => crate::transcribe::validate_api_key(&client, &api_key)
             .await
             .map_err(|e| e.to_string()),
@@ -140,7 +143,14 @@ pub async fn retry_transcription(
 
     let settings = crate::settings::get_settings();
     let is_gemini = settings.provider == "gemini";
-    let active_key = if is_gemini { &settings.gemini_api_key } else { &settings.api_key };
+    let is_siliconflow = settings.provider == "siliconflow";
+    let active_key = if is_gemini {
+        &settings.gemini_api_key
+    } else if is_siliconflow {
+        &settings.siliconflow_api_key
+    } else {
+        &settings.api_key
+    };
     if active_key.is_empty() {
         return Err("API key not configured".into());
     }
@@ -158,8 +168,18 @@ pub async fn retry_transcription(
         transcribe::transcribe_gemini(&client, active_key, &settings.model, wav_data, lang)
             .await
             .map_err(|e| e.to_string())?
+    } else if is_siliconflow {
+        transcribe::transcribe_siliconflow(&client, active_key, &settings.model, wav_data, lang)
+            .await
+            .map_err(|e| e.to_string())?
     } else {
-        transcribe::transcribe_audio(&client, active_key, &settings.model, wav_data, lang)
+        // Use custom vocabulary as prompt if provided
+        let prompt = if settings.custom_vocabulary.is_empty() {
+            None
+        } else {
+            Some(settings.custom_vocabulary.as_str())
+        };
+        transcribe::transcribe_audio(&client, active_key, &settings.model, wav_data, lang, prompt)
             .await
             .map_err(|e| e.to_string())?
     };

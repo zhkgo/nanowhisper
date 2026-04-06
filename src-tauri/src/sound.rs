@@ -9,11 +9,13 @@ const FADE_SECS: f32 = 0.015; // 15ms fade in/out
 const TONE_MS: u64 = 60; // each note duration
 const GAP_MS: u64 = 20; // silence between notes
 
-/// Ascending two-tone (C5→E5) — played BEFORE recording starts (blocking).
+/// Ascending two-tone (C5→E5) — played AFTER recording starts (async, will be trimmed).
 pub fn play_start_sound() {
-    if let Err(e) = play_two_tone(523.0, 659.0) {
-        log::warn!("Start sound failed: {}", e);
-    }
+    std::thread::spawn(|| {
+        if let Err(e) = play_two_tone(523.0, 659.0) {
+            log::warn!("Start sound failed: {}", e);
+        }
+    });
 }
 
 /// Descending two-tone (E5→C5) — played AFTER recording stops (async).

@@ -11,10 +11,15 @@ export interface AppSettings {
   provider: string;
   api_key: string;
   gemini_api_key: string;
+  siliconflow_api_key: string;
   model: string;
   language: string;
   shortcut: string;
   sound_enabled: boolean;
   overlay_x: number | null;
   overlay_y: number | null;
+  /** Custom vocabulary for Whisper prompt (names, terms, etc.) - only used with OpenAI */
+  custom_vocabulary: string;
+  /** Maximum number of history entries to keep (0 = unlimited) */
+  history_limit: number;
 }

@@ -10,7 +10,7 @@ mod transcribe;
 mod updater;
 
 use history::HistoryManager;
-use recorder::{encode_wav, AudioRecorder};
+use recorder::{encode_wav, is_audio_valid, AudioRecorder};
 use settings::AppSettings;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -125,11 +125,18 @@ fn macos_set_overlay_all_spaces(app_handle: &tauri::AppHandle, window: tauri::We
                     let ns_view = h.ns_view.as_ptr() as *mut AnyObject;
                     let ns_window: *mut AnyObject = msg_send![ns_view, window];
                     if !ns_window.is_null() {
+                        // Set collection behavior: canJoinAllSpaces (1 << 0) + stationary (1 << 8)
                         let existing: u64 = msg_send![ns_window, collectionBehavior];
                         let _: () = msg_send![
                             ns_window,
                             setCollectionBehavior: existing | (1u64 << 0) | (1u64 << 8)
                         ];
+                        // NSWindowStyleMaskNonactivatingPanel: window does not activate app
+                        // Set window level to floating panel (NSFloatingWindowLevel = 3)
+                        let _: () = msg_send![ns_window, setLevel: 3i64];
+                        // Prevent window from becoming key window (taking focus)
+                        // Note: We order the window front without activating
+                        let _: () = msg_send![ns_window, orderFrontRegardless];
                     }
                 }
             }
@@ -238,21 +245,33 @@ pub fn run() {
             // Start native hotkey monitor (Right Command on macOS, Right Ctrl on Windows)
             // hotkey.rs already has its own 500ms debounce, so we only need the CAS guard here.
             let hotkey_handle = app_handle.clone();
-            hotkey::start(move || {
-                if SHORTCUT_PROCESSING
-                    .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-                    .is_err()
-                {
-                    return;
-                }
+            let hotkey_handle_stop = app_handle.clone();
+            hotkey::start(
+                // on_start: key pressed
+                move || {
+                    if SHORTCUT_PROCESSING
+                        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_err()
+                    {
+                        return;
+                    }
 
-                log::info!("Native hotkey triggered");
-                let h = hotkey_handle.clone();
-                std::thread::spawn(move || {
-                    toggle_recording(&h);
-                    SHORTCUT_PROCESSING.store(false, Ordering::SeqCst);
-                });
-            });
+                    log::info!("Native hotkey pressed - starting recording");
+                    let h = hotkey_handle.clone();
+                    std::thread::spawn(move || {
+                        start_recording(&h);
+                        SHORTCUT_PROCESSING.store(false, Ordering::SeqCst);
+                    });
+                },
+                // on_stop: key released
+                move || {
+                    log::info!("Native hotkey released - stopping recording");
+                    let h = hotkey_handle_stop.clone();
+                    std::thread::spawn(move || {
+                        stop_and_transcribe(&h);
+                    });
+                },
+            );
 
             // Register global shortcut (secondary, user-configurable)
             let settings = settings::get_settings();
@@ -405,6 +424,11 @@ fn toggle_recording(app_handle: &tauri::AppHandle) {
 fn start_recording(app_handle: &tauri::AppHandle) {
     let recorder = app_handle.state::<Arc<AudioRecorder>>();
 
+    // Don't start if already recording
+    if recorder.is_recording() {
+        return;
+    }
+
     let saved = settings::get_settings();
     let (sx, sy, sw, sh) = cursor_screen_bounds(app_handle);
     let (pos_x, pos_y) = if let (Some(rx), Some(ry)) = (saved.overlay_rx, saved.overlay_ry) {
@@ -446,26 +470,36 @@ fn start_recording(app_handle: &tauri::AppHandle) {
         Err(e) => log::error!("Failed to create overlay: {}", e),
     }
 
-    // Play start sound BEFORE opening mic (blocking) so it won't be recorded
-    if saved.sound_enabled {
-        sound::play_start_sound();
-    }
-
+    // Start recording FIRST to minimize latency, then play sound
+    // The sound will be recorded but we'll trim the first ~200ms to remove it
     if let Err(e) = recorder.start(app_handle.clone()) {
         log::error!("Failed to start recording: {}", e);
         close_overlay(app_handle);
+        // Emit error to frontend
+        let _ = app_handle.emit("transcription-error", e.to_string());
         return;
     }
     log::info!("Recording started");
+
+    // Play start sound AFTER recording starts (async, will be trimmed later)
+    if saved.sound_enabled {
+        sound::play_start_sound();
+    }
 
     // Register Escape only while recording
     register_escape(app_handle);
 }
 
 fn stop_and_transcribe(app_handle: &tauri::AppHandle) {
+    let recorder = app_handle.state::<Arc<AudioRecorder>>();
+
+    // Only proceed if actually recording
+    if !recorder.is_recording() {
+        return;
+    }
+
     unregister_escape(app_handle);
 
-    let recorder = app_handle.state::<Arc<AudioRecorder>>();
     let history = app_handle.state::<Arc<HistoryManager>>();
 
     // Notify overlay
@@ -488,6 +522,13 @@ fn stop_and_transcribe(app_handle: &tauri::AppHandle) {
     // Play stop sound AFTER mic is closed (async, won't be recorded)
     if settings::get_settings().sound_enabled {
         sound::play_stop_sound();
+    }
+
+    // Check if audio has meaningful content (skip API call for silence)
+    if !is_audio_valid(&audio) {
+        log::info!("Audio is silent or too short, skipping transcription");
+        close_overlay(app_handle);
+        return;
     }
 
     let sample_count = audio.samples.len();
@@ -518,9 +559,12 @@ fn stop_and_transcribe(app_handle: &tauri::AppHandle) {
     let is_gemini = settings.provider == "gemini";
     let active_key = if is_gemini {
         settings.gemini_api_key.clone()
+    } else if settings.provider == "siliconflow" {
+        settings.siliconflow_api_key.clone()
     } else {
         settings.api_key.clone()
     };
+    let is_siliconflow = settings.provider == "siliconflow";
     if active_key.is_empty() {
         log::error!("API key not configured!");
         close_overlay(app_handle);
@@ -535,6 +579,7 @@ fn stop_and_transcribe(app_handle: &tauri::AppHandle) {
     let history = history.inner().clone();
     let model = settings.model.clone();
     let language = settings.language.clone();
+    let custom_vocabulary = settings.custom_vocabulary.clone();
     let http_client = app_handle.state::<reqwest::Client>().inner().clone();
 
     log::info!("Calling {} API with model={}...", settings.provider, model);
@@ -554,8 +599,16 @@ fn stop_and_transcribe(app_handle: &tauri::AppHandle) {
 
         let result = if is_gemini {
             transcribe::transcribe_gemini(&http_client, &active_key, &model, wav_data, lang).await
+        } else if is_siliconflow {
+            transcribe::transcribe_siliconflow(&http_client, &active_key, &model, wav_data, lang).await
         } else {
-            transcribe::transcribe_audio(&http_client, &active_key, &model, wav_data, lang).await
+            // Build prompt from custom vocabulary if provided
+            let prompt = if custom_vocabulary.is_empty() {
+                None
+            } else {
+                Some(custom_vocabulary.as_str())
+            };
+            transcribe::transcribe_audio(&http_client, &active_key, &model, wav_data, lang, prompt).await
         };
 
         match result {
@@ -578,6 +631,12 @@ fn stop_and_transcribe(app_handle: &tauri::AppHandle) {
 
                 // Save to history
                 let _ = history.add_entry(&text, &model, duration_ms, Some(&audio_path_str));
+                
+                // Enforce history limit (FIFO)
+                let settings = crate::settings::get_settings();
+                if settings.history_limit > 0 {
+                    let _ = history.enforce_limit(settings.history_limit);
+                }
             }
             Err(e) => {
                 log::error!("Transcription failed: {}", e);
@@ -585,6 +644,12 @@ fn stop_and_transcribe(app_handle: &tauri::AppHandle) {
                 // Save failed entry to history so user can retry
                 let error_text = format!("[Error: {}]", e);
                 let _ = history.add_entry(&error_text, &model, duration_ms, Some(&audio_path_str));
+                
+                // Enforce history limit (FIFO)
+                let settings = crate::settings::get_settings();
+                if settings.history_limit > 0 {
+                    let _ = history.enforce_limit(settings.history_limit);
+                }
 
                 let _ = handle.emit("transcription-error", e.to_string());
             }

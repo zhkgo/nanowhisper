@@ -161,4 +161,54 @@ impl HistoryManager {
         conn.execute("DELETE FROM transcriptions", [])?;
         Ok(())
     }
+
+    /// Enforce history limit by deleting oldest entries (FIFO)
+    /// Returns the number of entries deleted
+    pub fn enforce_limit(&self, limit: u32) -> Result<usize> {
+        if limit == 0 {
+            return Ok(0); // 0 means unlimited
+        }
+        
+        let conn = self.conn.lock().unwrap();
+        
+        // Get count of entries
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM transcriptions",
+            [],
+            |row| row.get(0),
+        )?;
+        
+        if count <= limit as i64 {
+            return Ok(0);
+        }
+        
+        let to_delete = count - limit as i64;
+        
+        // Get IDs and audio paths of oldest entries to delete
+        let mut stmt = conn.prepare(
+            "SELECT id, audio_path FROM transcriptions ORDER BY timestamp ASC LIMIT ?1",
+        )?;
+        let entries: Vec<(i64, Option<String>)> = stmt
+            .query_map([to_delete], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .filter_map(|r| r.ok())
+            .collect();
+        
+        // Delete audio files
+        for (_, audio_path) in &entries {
+            if let Some(path) = audio_path {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+        
+        // Delete from database
+        let ids: Vec<i64> = entries.iter().map(|(id, _)| *id).collect();
+        if !ids.is_empty() {
+            let placeholders: String = ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+            let sql = format!("DELETE FROM transcriptions WHERE id IN ({})", placeholders);
+            let params: Vec<&dyn rusqlite::ToSql> = ids.iter().map(|id| id as &dyn rusqlite::ToSql).collect();
+            conn.execute(&sql, params.as_slice())?;
+        }
+        
+        Ok(entries.len())
+    }
 }
