@@ -16,12 +16,10 @@ pub struct UpdateState {
 }
 
 pub fn init(app_handle: &AppHandle) {
-    // Always register state so IPC commands don't panic
     app_handle.manage(UpdateState {
         pending: Mutex::new(None),
     });
 
-    // Skip background update checks in development
     if cfg!(debug_assertions) {
         log::info!("Updater: skipped (debug build)");
         return;
@@ -29,24 +27,19 @@ pub fn init(app_handle: &AppHandle) {
 
     let handle = app_handle.clone();
     tauri::async_runtime::spawn(async move {
-        // Wait 10 seconds after startup before first check
         tokio::time::sleep(std::time::Duration::from_secs(10)).await;
-
         loop {
-            match check_and_download(&handle).await {
-                Ok(()) => {}
-                Err(e) => log::warn!("Update check failed: {}", e),
+            if let Err(e) = check_and_download(&handle).await {
+                log::warn!("Update check failed: {}", e);
             }
-            // Check every 4 hours
             tokio::time::sleep(std::time::Duration::from_secs(4 * 60 * 60)).await;
         }
     });
 
-    log::info!("Updater: initialized");
+    log::info!("Updater: initialized for GitHub Releases");
 }
 
 pub async fn check_and_download(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
-    // Prevent concurrent checks (background loop vs manual trigger)
     if CHECKING
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .is_err()
@@ -61,20 +54,17 @@ pub async fn check_and_download(app: &AppHandle) -> Result<(), Box<dyn std::erro
 }
 
 async fn do_check_and_download(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
-    log::info!("Updater: checking for updates...");
-
+    log::info!("Updater: checking GitHub Releases...");
     let update = app.updater()?.check().await?;
 
     if let Some(update) = update {
         let version = update.version.clone();
         log::info!("Updater: new version available: {}", version);
 
-        // Skip if we already downloaded this version
         {
             let state = app.state::<UpdateState>();
             let pending = state.pending.lock().unwrap();
             if pending.as_ref().is_some_and(|p| p.version == version) {
-                log::info!("Updater: v{} already downloaded, skipping", version);
                 return Ok(());
             }
         }
@@ -84,7 +74,6 @@ async fn do_check_and_download(app: &AppHandle) -> Result<(), Box<dyn std::error
             serde_json::json!({ "version": &version }),
         );
 
-        // Download silently in background
         let bytes = update
             .download(
                 |chunk_len, content_len| {
@@ -94,13 +83,10 @@ async fn do_check_and_download(app: &AppHandle) -> Result<(), Box<dyn std::error
                         content_len
                     );
                 },
-                || {
-                    log::info!("Updater: download complete");
-                },
+                || log::info!("Updater: download complete"),
             )
             .await?;
 
-        // Store the downloaded update for later installation
         let state = app.state::<UpdateState>();
         state.pending.lock().unwrap().replace(PendingUpdate {
             version: version.clone(),

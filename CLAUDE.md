@@ -86,14 +86,16 @@ Logo 源文件在 `src-tauri/logo/`：
 
 两套图标独立，修改一方不影响另一方。
 
-### Auto-Update (`src-tauri/src/updater.rs`)
+### Updates
 
-使用 `tauri-plugin-updater`，基于 GitHub Releases 的 `latest.json` 检测更新。
+使用 `tauri-plugin-updater` 从 `zhkgo/nanowhisper` 的 GitHub Releases 获取签名更新包。
 
-- **检查时机**：启动后 10 秒首次检查，之后每 4 小时；dev 模式跳过
-- **流程**：后台静默 `check()` → `download()` → 存入 `UpdateState` → 前端横幅提示 → 用户点击 Restart → `install()` → `app.restart()`
-- **录音保护**：`restart_to_update` 检查 `recorder.is_recording()`，录音中拒绝重启
-- **签名**：更新包用 ed25519 密钥签名（`~/.tauri/nanowhisper.key`），公钥在 `tauri.conf.json` 的 `plugins.updater.pubkey`
+- 启动 10 秒后首次检查，之后每 4 小时检查一次；debug 构建跳过
+- 下载完成后显示更新横幅，由用户点击“重启更新”安装
+- **发布配置**：CI 合并 `src-tauri/tauri.release.conf.json`，生成 updater artifacts 并固定 macOS Developer ID
+- **发布清单**：tag 构建自动生成 Release 附件 `latest.json`
+- **更新签名**：公钥提交在 `tauri.conf.json`；匹配的私钥只能放在 GitHub Secrets 的 `TAURI_SIGNING_PRIVATE_KEY`，禁止提交到仓库
+- **macOS 权限继承**：正式版本始终使用 `Developer ID Application: Jicai, Inc. (NDX2ZZ8U2R)`；本地安装包使用 Keychain 中长期固定的 `NanoWhisper Local Build`。不要在同一个安装路径混用两种签名渠道。
 
 ### CI/CD
 
@@ -110,11 +112,9 @@ Tauri v2 的 Windows 打包涉及两套独立的签名体系：
    - 认证通过 `AZURE_CLIENT_ID/SECRET/TENANT_ID` 环境变量（EnvironmentCredential）
 
 2. **Tauri updater ed25519 签名**（自动更新完整性验证）
-   - 通过 `TAURI_SIGNING_PRIVATE_KEY` 环境变量
+   - 通过 `TAURI_SIGNING_PRIVATE_KEY` 和可选的 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 环境变量
    - Tauri 在构建末尾自动生成 `.sig` 文件
 
-**关键顺序约束**：`signCommand` 在 `.sig` 生成之前执行。这意味着 `.sig` 是基于已 Authenticode 签名的文件生成的，两者一致。如果改用 post-build 签名（如 `azure/trusted-signing-action`），Authenticode 会修改文件内容，导致 `.sig` 与实际文件不匹配，updater 验签失败。
+`signCommand` 必须在 updater `.sig` 生成前完成。不要改为 post-build Authenticode 签名，否则安装包内容变化后 updater 验签会失败。
 
-**`createUpdaterArtifacts: true`（v2 模式）的 Windows 产物**：
-- updater 直接复用 NSIS installer `.exe`（不是 `.nsis.zip`，那是 v1Compatible 模式）
-- 产物为 `*-setup.exe` + `*-setup.exe.sig`
+`createUpdaterArtifacts: true` 使用 Tauri v2 格式：Linux 为 `.AppImage` + `.sig`，Windows 为 `-setup.exe` + `.sig`，macOS 为 `.app.tar.gz` + `.sig`。

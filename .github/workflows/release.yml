@@ -215,10 +215,9 @@ jobs:
           APPLE_TEAM_ID: NDX2ZZ8U2R
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: npx tauri build --target ${{ matrix.target }}
+        run: npx tauri build --target ${{ matrix.target }} --config src-tauri/tauri.release.conf.json
 
-      # Windows: signCommand in tauri.conf.json handles Authenticode signing during build,
-      # ensuring .exe.sig is generated from the already-signed binary.
+      # Windows: signCommand in tauri.conf.json handles Authenticode signing during build.
       - name: Build Tauri app (Windows, signed via signCommand)
         if: runner.os == 'Windows'
         env:
@@ -227,14 +226,14 @@ jobs:
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: npx tauri build --target ${{ matrix.target }}
+        run: npx tauri build --target ${{ matrix.target }} --config src-tauri/tauri.release.conf.json
 
       - name: Build Tauri app (Linux)
         if: runner.os == 'Linux'
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: npx tauri build --target ${{ matrix.target }}
+        run: npx tauri build --target ${{ matrix.target }} --config src-tauri/tauri.release.conf.json
 
       # ── DMG post-processing ─────────────────────────────────────
       # Inject a pre-built .DS_Store and hide internal files so the DMG
@@ -286,6 +285,14 @@ jobs:
           echo "=== Code signature ==="
           codesign --verify --deep --strict --verbose=2 "$APP"
 
+          # Privacy grants survive upgrades only when the bundle identifier and
+          # Developer ID team remain stable across every published version.
+          SIGN_INFO=$(codesign -dv --verbose=4 "$APP" 2>&1)
+          echo "$SIGN_INFO"
+          echo "$SIGN_INFO" | grep -F "Identifier=com.nanowhisper.app"
+          echo "$SIGN_INFO" | grep -F "TeamIdentifier=NDX2ZZ8U2R"
+          codesign -d -r- "$APP" 2>&1 | grep -F 'identifier "com.nanowhisper.app"'
+
           echo "=== Gatekeeper assessment ==="
           spctl -a -t exec -vvv "$APP" || true
 
@@ -312,8 +319,6 @@ jobs:
           }
           if (-not $allValid) { exit 1 }
 
-      # macOS: rename .app.tar.gz to include arch, preventing collision when
-      # two architectures are flattened into the same release directory.
       - name: Rename macOS updater artifacts
         if: runner.os == 'macOS'
         run: |
@@ -322,9 +327,8 @@ jobs:
             [ -f "$f" ] || continue
             ARCH=$( [[ "${{ matrix.target }}" == aarch64-* ]] && echo "aarch64" || echo "x64" )
             BASE=$(basename "$f" .app.tar.gz)
-            mv "$f"     "$BUNDLE_DIR/${BASE}_${ARCH}.app.tar.gz"
+            mv "$f" "$BUNDLE_DIR/${BASE}_${ARCH}.app.tar.gz"
             mv "$f.sig" "$BUNDLE_DIR/${BASE}_${ARCH}.app.tar.gz.sig"
-            echo "Renamed: ${BASE}_${ARCH}.app.tar.gz"
           done
 
       - name: Upload artifacts
@@ -379,67 +383,40 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          VERSION="${TAG#v}"
-          BASE="https://github.com/jicaiinc/nanowhisper/releases/download/$TAG"
           cd release
-
-          # Helper: find updater artifact and read its signature
-          get_platform() {
-            local pattern="$1"
-            local file=$(ls $pattern 2>/dev/null | head -1)
-            if [ -z "$file" ]; then
-              echo "::warning::No updater artifact matching $pattern" >&2
-              return 1
-            fi
-            local sig_file="${file}.sig"
-            if [ ! -f "$sig_file" ]; then
-              echo "::warning::No signature file for $file" >&2
-              return 1
-            fi
-            local sig=$(cat "$sig_file")
-            echo "{\"signature\":\"${sig}\",\"url\":\"${BASE}/${file}\"}"
-          }
-
-          # Generate latest.json with Python — robust against special chars in signatures
           python3 << 'PYSCRIPT'
-          import glob, json, os
+          import glob, json, os, sys
           from datetime import datetime, timezone
 
-          version = os.environ["TAG"].lstrip("v")
-          base = f"https://github.com/jicaiinc/nanowhisper/releases/download/{os.environ['TAG']}"
-
-          # Map Tauri updater platform keys to file glob patterns
-          # macOS: renamed in build job to include arch suffix
-          # Linux: v2 updater uses .AppImage directly (not .tar.gz)
-          # Windows: v2 updater uses -setup.exe directly (not .nsis.zip)
-          platform_patterns = {
+          tag = os.environ["TAG"]
+          version = tag.removeprefix("v")
+          base = f"https://github.com/zhkgo/nanowhisper/releases/download/{tag}"
+          patterns = {
               "darwin-aarch64": "*_aarch64.app.tar.gz",
-              "darwin-x86_64":  "*_x64.app.tar.gz",
-              "linux-x86_64":   "*.AppImage",
+              "darwin-x86_64": "*_x64.app.tar.gz",
+              "linux-x86_64": "*.AppImage",
               "windows-x86_64": "*-setup.exe",
           }
 
           platforms = {}
-          missing = []
-          for key, pattern in platform_patterns.items():
-              files = glob.glob(pattern)
-              if not files:
-                  missing.append(f"{key}: no file matching {pattern}")
+          errors = []
+          for target, pattern in patterns.items():
+              matches = glob.glob(pattern)
+              if len(matches) != 1:
+                  errors.append(f"{target}: expected one {pattern}, found {matches}")
                   continue
-              if len(files) > 1:
-                  missing.append(f"{key}: multiple matches {files}, expected exactly one")
+              artifact = matches[0]
+              signature_path = artifact + ".sig"
+              if not os.path.isfile(signature_path):
+                  errors.append(f"{target}: missing {signature_path}")
                   continue
-              artifact = files[0]
-              sig_file = artifact + ".sig"
-              if not os.path.isfile(sig_file):
-                  missing.append(f"{key}: no signature file {sig_file}")
-                  continue
-              sig = open(sig_file).read().strip()
-              platforms[key] = {"signature": sig, "url": f"{base}/{artifact}"}
+              platforms[target] = {
+                  "signature": open(signature_path).read().strip(),
+                  "url": f"{base}/{artifact}",
+              }
 
-          if missing:
-              for m in missing:
-                  print(f"::error::{m}")
+          if errors:
+              print("\n".join(f"::error::{error}" for error in errors))
               sys.exit(1)
 
           manifest = {
@@ -447,15 +424,10 @@ jobs:
               "pub_date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
               "platforms": platforms,
           }
-          with open("latest.json", "w") as f:
-              json.dump(manifest, f, indent=2)
-
-          print("Generated latest.json:")
+          with open("latest.json", "w") as output:
+              json.dump(manifest, output, indent=2)
           print(json.dumps(manifest, indent=2))
           PYSCRIPT
-
-          echo "Generated latest.json:"
-          cat latest.json
 
       - name: Generate checksums
         run: |

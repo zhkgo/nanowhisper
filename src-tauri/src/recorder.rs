@@ -20,6 +20,7 @@ pub struct RecordedAudio {
 }
 
 enum Cmd {
+    Snapshot(mpsc::Sender<RecordedAudio>),
     Stop(mpsc::Sender<RecordedAudio>),
     Cancel,
 }
@@ -145,24 +146,19 @@ impl AudioRecorder {
 
                 // Check commands (blocking with timeout instead of polling)
                 match cmd_rx.recv_timeout(std::time::Duration::from_millis(5)) {
+                    Ok(Cmd::Snapshot(reply)) => {
+                        // Return a copy of everything recorded so far without stopping
+                        // the stream. Live transcription uses cumulative audio so each
+                        // response has enough context to revise the previous result.
+                        drain_audio(&audio_rx, &mut buffer, &app_handle);
+                        let _ = reply.send(trimmed_audio(&buffer, sample_rate));
+                    }
                     Ok(Cmd::Stop(reply)) => {
                         // Drain remaining audio before returning
                         drain_audio(&audio_rx, &mut buffer, &app_handle);
                         *is_recording.lock().unwrap() = false;
                         
-                        // Trim the first TRIM_START_MS to remove start sound
-                        let trim_samples = (sample_rate * TRIM_START_MS / 1000) as usize;
-                        let trimmed_samples = if buffer.len() > trim_samples {
-                            buffer[trim_samples..].to_vec()
-                        } else {
-                            buffer.clone()
-                        };
-                        
-                        let audio = RecordedAudio {
-                            samples: trimmed_samples,
-                            sample_rate,
-                        };
-                        let _ = reply.send(audio);
+                        let _ = reply.send(trimmed_audio(&buffer, sample_rate));
                         break;
                     }
                     Ok(Cmd::Cancel) => {
@@ -192,6 +188,18 @@ impl AudioRecorder {
         Ok(audio)
     }
 
+    /// Copy all audio captured so far while leaving the microphone stream active.
+    pub fn snapshot(&self) -> Result<RecordedAudio> {
+        if !self.is_recording() {
+            anyhow::bail!("Recording is not active");
+        }
+        let (reply_tx, reply_rx) = mpsc::channel();
+        self.send_cmd(Cmd::Snapshot(reply_tx));
+        reply_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .context("Timeout waiting for audio snapshot")
+    }
+
     pub fn cancel(&self) {
         self.send_cmd(Cmd::Cancel);
         self.join_worker();
@@ -208,6 +216,20 @@ impl AudioRecorder {
             let _ = handle.join();
         }
         *self.cmd_tx.lock().unwrap() = None;
+    }
+}
+
+fn trimmed_audio(buffer: &[f32], sample_rate: u32) -> RecordedAudio {
+    // Trim the start sound from both live snapshots and the final recording.
+    let trim_samples = (sample_rate * TRIM_START_MS / 1000) as usize;
+    let samples = if buffer.len() > trim_samples {
+        buffer[trim_samples..].to_vec()
+    } else {
+        buffer.to_vec()
+    };
+    RecordedAudio {
+        samples,
+        sample_rate,
     }
 }
 

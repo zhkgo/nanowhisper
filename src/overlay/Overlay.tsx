@@ -7,12 +7,14 @@ type OverlayState = "recording" | "transcribing";
 
 const COL_WIDTH = 3;
 const COL_GAP = 2;
-const CANVAS_HEIGHT = 32;
+const CANVAS_WIDTH = 380;
+const CANVAS_HEIGHT = 28;
 const SAMPLE_EVERY_N_FRAMES = 3;
 const AMPLITUDE_SCALE = 8;
 
 function Overlay() {
   const [state, setState] = useState<OverlayState>("recording");
+  const [liveText, setLiveText] = useState("");
   const levelRef = useRef(0);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const historyRef = useRef<number[]>([]);
@@ -27,9 +29,13 @@ function Overlay() {
     const unlisten2 = listen("transcribing", () => {
       setState("transcribing");
     });
+    const unlisten3 = listen<string>("live-transcription", (e) => {
+      setLiveText(e.payload);
+    });
     return () => {
       unlisten1.then((f) => f());
       unlisten2.then((f) => f());
+      unlisten3.then((f) => f());
     };
   }, []);
 
@@ -66,7 +72,7 @@ function Overlay() {
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    const canvasWidth = 280;
+    const canvasWidth = CANVAS_WIDTH;
     const historyLength = Math.floor(canvasWidth / (COL_WIDTH + COL_GAP));
     historyRef.current = new Array(historyLength).fill(0);
     frameCountRef.current = 0;
@@ -127,21 +133,24 @@ function Overlay() {
 
   return (
     <div className="overlay-body" onPointerDown={handlePointerDown}>
-      {state === "transcribing" ? (
-        <div className="transcribing-dots" style={{ width: 280, height: CANVAS_HEIGHT }}>
-          <span className="dot" />
-          <span className="dot" />
-          <span className="dot" />
-          <span className="dot" />
-          <span className="dot" />
+      <div className="overlay-content">
+        {state === "transcribing" ? (
+          <div className="transcribing-dots" aria-label="正在完成识别">
+            <span className="dot" />
+            <span className="dot" />
+            <span className="dot" />
+          </div>
+        ) : (
+          <canvas
+            ref={canvasRef}
+            className="wave-canvas"
+            style={{ width: CANVAS_WIDTH, height: CANVAS_HEIGHT }}
+          />
+        )}
+        <div className={`live-text ${liveText ? "has-text" : ""}`}>
+          {liveText || (state === "transcribing" ? "正在完成识别…" : "正在聆听…")}
         </div>
-      ) : (
-        <canvas
-          ref={canvasRef}
-          className="wave-canvas"
-          style={{ width: 280, height: CANVAS_HEIGHT }}
-        />
-      )}
+      </div>
     </div>
   );
 }

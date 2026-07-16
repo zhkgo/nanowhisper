@@ -209,7 +209,7 @@ pub async fn check_for_update(app: AppHandle) -> Result<Option<String>, String> 
         .lock()
         .unwrap()
         .as_ref()
-        .map(|u| u.version.clone());
+        .map(|update| update.version.clone());
     Ok(version)
 }
 
@@ -221,13 +221,16 @@ pub fn restart_to_update(
     if recorder.is_recording() {
         return Err("Recording in progress".into());
     }
+
     let state = app.state::<updater::UpdateState>();
-    let mut guard = state.pending.lock().unwrap();
-    if let Some(p) = guard.as_ref() {
-        // Install first; only remove pending data on success
-        p.update.install(&p.bytes).map_err(|e| e.to_string())?;
-        guard.take();
-        drop(guard);
+    let mut pending = state.pending.lock().unwrap();
+    if let Some(update) = pending.as_ref() {
+        update
+            .update
+            .install(&update.bytes)
+            .map_err(|e| e.to_string())?;
+        pending.take();
+        drop(pending);
         app.restart();
     }
     Ok(())

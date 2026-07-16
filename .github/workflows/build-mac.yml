@@ -77,7 +77,9 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: NDX2ZZ8U2R
-        run: npx tauri build --target aarch64-apple-darwin
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npx tauri build --target aarch64-apple-darwin --config src-tauri/tauri.release.conf.json
 
       - name: Verify code signing
         run: |
@@ -92,6 +94,12 @@ jobs:
 
           echo "=== Code signature ==="
           codesign --verify --deep --strict --verbose=2 "$APP"
+
+          SIGN_INFO=$(codesign -dv --verbose=4 "$APP" 2>&1)
+          echo "$SIGN_INFO"
+          echo "$SIGN_INFO" | grep -F "Identifier=com.nanowhisper.app"
+          echo "$SIGN_INFO" | grep -F "TeamIdentifier=NDX2ZZ8U2R"
+          codesign -d -r- "$APP" 2>&1 | grep -F 'identifier "com.nanowhisper.app"'
 
           echo "=== Gatekeeper assessment ==="
           spctl -a -t exec -vvv "$APP" || true

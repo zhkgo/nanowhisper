@@ -658,10 +658,10 @@ function App() {
         )}
       </div>
 
-      {/* Update Banner */}
+      {/* GitHub Release update */}
       {updateVersion && (
         <div className="mx-4 mb-2 update-banner">
-          <span>v{updateVersion} 已就绪</span>
+          <span>GitHub 版本 v{updateVersion} 已就绪</span>
           <button onClick={async () => {
             try {
               await invoke("restart_to_update");

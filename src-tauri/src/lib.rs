@@ -27,10 +27,15 @@ pub fn data_dir() -> PathBuf {
 }
 
 // Named constants
-const OVERLAY_WIDTH: f64 = 320.0;
-const OVERLAY_HEIGHT: f64 = 48.0;
+const OVERLAY_WIDTH: f64 = 420.0;
+const OVERLAY_HEIGHT: f64 = 104.0;
 const OVERLAY_BOTTOM_OFFSET: f64 = 80.0;
 const PASTE_DELAY_MS: u64 = 350;
+const LIVE_TRANSCRIPTION_INTERVAL_MS: u64 = 500;
+
+// Incrementing this invalidates any in-flight live request from an older
+// recording. This prevents a late response from updating a new overlay.
+static LIVE_TRANSCRIPTION_SESSION: AtomicU64 = AtomicU64::new(0);
 
 /// Returns (x, y, width, height) of the screen containing the cursor,
 /// in logical coordinates with top-left origin.
@@ -195,6 +200,8 @@ pub fn run() {
                 }
             }
 
+            updater::init(&app_handle);
+
             // Create main window
             let _main_window =
                 tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App("/".into()))
@@ -281,9 +288,6 @@ pub fn run() {
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.show();
             }
-
-            // Initialize auto-updater
-            updater::init(&app_handle);
 
             log::info!("App started. Provider: {}, Shortcut: {}", settings.provider, settings.shortcut);
             let active_key_set = if settings.provider == "gemini" {
@@ -481,6 +485,8 @@ fn start_recording(app_handle: &tauri::AppHandle) {
     }
     log::info!("Recording started");
 
+    start_live_transcription(app_handle, recorder.inner().clone());
+
     // Play start sound AFTER recording starts (async, will be trimmed later)
     if saved.sound_enabled {
         sound::play_start_sound();
@@ -497,6 +503,9 @@ fn stop_and_transcribe(app_handle: &tauri::AppHandle) {
     if !recorder.is_recording() {
         return;
     }
+
+    // Invalidate the periodic task before taking the final audio snapshot.
+    LIVE_TRANSCRIPTION_SESSION.fetch_add(1, Ordering::SeqCst);
 
     unregister_escape(app_handle);
 
@@ -665,10 +674,109 @@ fn cancel_recording(app_handle: &tauri::AppHandle) {
     let recorder = app_handle.state::<Arc<AudioRecorder>>();
     if recorder.is_recording() {
         log::info!("Cancelling recording...");
+        LIVE_TRANSCRIPTION_SESSION.fetch_add(1, Ordering::SeqCst);
         unregister_escape(app_handle);
         recorder.cancel();
         close_overlay(app_handle);
     }
+}
+
+fn start_live_transcription(app_handle: &tauri::AppHandle, recorder: Arc<AudioRecorder>) {
+    let settings = settings::get_settings();
+    let active_key = match settings.provider.as_str() {
+        "gemini" => settings.gemini_api_key.clone(),
+        "siliconflow" => settings.siliconflow_api_key.clone(),
+        _ => settings.api_key.clone(),
+    };
+    if active_key.is_empty() {
+        return;
+    }
+
+    let session = LIVE_TRANSCRIPTION_SESSION.fetch_add(1, Ordering::SeqCst) + 1;
+    let handle = app_handle.clone();
+    let client = app_handle.state::<reqwest::Client>().inner().clone();
+
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_millis(LIVE_TRANSCRIPTION_INTERVAL_MS)).await;
+
+            if LIVE_TRANSCRIPTION_SESSION.load(Ordering::SeqCst) != session
+                || !recorder.is_recording()
+            {
+                break;
+            }
+
+            let audio = match recorder.snapshot() {
+                Ok(audio) if is_audio_valid(&audio) => audio,
+                Ok(_) => continue,
+                Err(e) => {
+                    log::debug!("Live audio snapshot unavailable: {}", e);
+                    break;
+                }
+            };
+            let wav_data = match encode_wav(&audio) {
+                Ok(data) => data,
+                Err(e) => {
+                    log::warn!("Failed to encode live audio snapshot: {}", e);
+                    continue;
+                }
+            };
+
+            let lang = if settings.language == "auto" {
+                None
+            } else {
+                Some(settings.language.as_str())
+            };
+            let result = match settings.provider.as_str() {
+                "gemini" => {
+                    transcribe::transcribe_gemini(
+                        &client,
+                        &active_key,
+                        &settings.model,
+                        wav_data,
+                        lang,
+                    )
+                    .await
+                }
+                "siliconflow" => {
+                    transcribe::transcribe_siliconflow(
+                        &client,
+                        &active_key,
+                        &settings.model,
+                        wav_data,
+                        lang,
+                    )
+                    .await
+                }
+                _ => {
+                    let prompt = (!settings.custom_vocabulary.is_empty())
+                        .then_some(settings.custom_vocabulary.as_str());
+                    transcribe::transcribe_audio(
+                        &client,
+                        &active_key,
+                        &settings.model,
+                        wav_data,
+                        lang,
+                        prompt,
+                    )
+                    .await
+                }
+            };
+
+            // The request may have completed after stop/cancel was pressed.
+            if LIVE_TRANSCRIPTION_SESSION.load(Ordering::SeqCst) != session {
+                break;
+            }
+
+            match result {
+                Ok(text) if !text.trim().is_empty() => {
+                    let _ = handle.emit("live-transcription", text.trim());
+                }
+                Ok(_) => {}
+                Err(e) => log::warn!("Live transcription request failed: {}", e),
+            }
+        }
+    });
 }
 
 fn close_overlay(app_handle: &tauri::AppHandle) {

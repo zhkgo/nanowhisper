@@ -9,13 +9,13 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/jicaiinc/nanowhisper/releases/latest"><img alt="Latest Release" src="https://img.shields.io/github/v/release/jicaiinc/nanowhisper?style=flat-square&color=1c1c1e"></a>
-  <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/jicaiinc/nanowhisper?style=flat-square&color=1c1c1e&cacheSeconds=1"></a>
+  <a href="https://github.com/zhkgo/nanowhisper/releases/latest"><img alt="Latest Release" src="https://img.shields.io/github/v/release/zhkgo/nanowhisper?style=flat-square&color=1c1c1e"></a>
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/zhkgo/nanowhisper?style=flat-square&color=1c1c1e&cacheSeconds=1"></a>
   <img alt="Platform" src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-333?style=flat-square">
 </p>
 
 <p align="center">
-  <a href="https://github.com/jicaiinc/nanowhisper/releases/latest">下载</a>
+  <a href="https://github.com/zhkgo/nanowhisper/releases/latest">下载</a>
 </p>
 
 <p align="center">
@@ -47,7 +47,7 @@ NanoWhisper 是一个极简的桌面语音转文字工具。按下快捷键，�
 前置条件：[Node.js](https://nodejs.org/) 和 [Rust](https://rustup.rs/)。
 
 ```bash
-git clone https://github.com/jicaiinc/nanowhisper.git
+git clone https://github.com/zhkgo/nanowhisper.git
 cd nanowhisper
 npm install
 npm run tauri dev

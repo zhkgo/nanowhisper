@@ -16,6 +16,10 @@ static MIGRATIONS: &[M] = &[
         );",
     ),
     M::up("ALTER TABLE transcriptions ADD COLUMN audio_path TEXT;"),
+    // v0.1.32 added this nullable timestamp. Keep the migration number aligned
+    // so databases previously opened by that version remain readable after an
+    // upgrade or local rebuild.
+    M::up("ALTER TABLE transcriptions ADD COLUMN started_at INTEGER;"),
 ];
 
 #[derive(Debug, Clone, Serialize)]
