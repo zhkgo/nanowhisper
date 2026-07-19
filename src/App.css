@@ -178,6 +178,61 @@ select {
   padding-right: 32px !important;
 }
 
+.custom-model-editor {
+  margin-top: 8px;
+}
+
+.custom-model-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.custom-model-add {
+  flex: 0 0 auto;
+  padding-inline: 14px;
+}
+
+.custom-model-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.custom-model-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  padding: 7px 10px;
+  border-radius: 9px;
+  background: var(--badge-bg);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.custom-model-item span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.custom-model-item button {
+  flex: 0 0 auto;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.custom-model-item button:hover {
+  color: var(--red);
+}
+
 /* Primary button */
 .btn-primary {
   display: flex;

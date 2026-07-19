@@ -178,6 +178,11 @@ pub fn run() {
             commands::restart_to_update,
         ])
         .setup(|app| {
+            // NanoWhisper is a menu bar utility on macOS. Accessory apps keep
+            // running in the menu bar without occupying the Dock.
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+
             let app_handle = app.handle().clone();
 
             // Initialize history manager

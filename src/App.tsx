@@ -29,6 +29,35 @@ const DEFAULT_MODELS: Record<string, string> = {
   gemini: "gemini-3-flash-preview",
   siliconflow: "FunAudioLLM/SenseVoiceSmall",
 };
+function builtInModels(provider: string) {
+  if (provider === "gemini") return GEMINI_MODELS;
+  if (provider === "siliconflow") return SILICONFLOW_MODELS;
+  return OPENAI_MODELS;
+}
+
+function normalizeModelId(value: string) {
+  let normalized = value
+    .trim()
+    .replace(/[\u200B-\u200D\uFEFF]/g, "")
+    .replace(/[／⁄]/g, "/")
+    .replace(/：/g, ":");
+
+  const wrappers: Array<[string, string]> = [
+    ["`", "`"], ["\"", "\""], ["'", "'"], ["“", "”"], ["‘", "’"],
+  ];
+  const wrapper = wrappers.find(([start, end]) => normalized.startsWith(start) && normalized.endsWith(end));
+  if (wrapper && normalized.length >= 2) {
+    normalized = normalized.slice(wrapper[0].length, -wrapper[1].length).trim();
+  }
+  return normalized;
+}
+
+function modelIdError(modelId: string) {
+  if (!modelId) return "请输入模型 ID";
+  if (modelId.length > 200) return "模型 ID 不能超过 200 个字符";
+  if (/[\s\u0000-\u001F\u007F]/u.test(modelId)) return "模型 ID 不能包含空格或控制字符";
+  return null;
+}
 
 const HISTORY_LIMIT_OPTIONS = [
   { value: 0, label: "无限制" },
@@ -202,6 +231,10 @@ function App() {
   const [apiKeyError, setApiKeyError] = useState<string | null>(null);
   const [updateVersion, setUpdateVersion] = useState<string | null>(null);
   const [updateBlocked, setUpdateBlocked] = useState(false);
+  const [addingCustomModel, setAddingCustomModel] = useState(false);
+  const [customModelDraft, setCustomModelDraft] = useState("");
+  const [customModelError, setCustomModelError] = useState<string | null>(null);
+  const [customModelNotice, setCustomModelNotice] = useState<string | null>(null);
 
   const loadHistory = useCallback(async () => {
     const entries = await invoke<HistoryEntry[]>("get_history");
@@ -319,6 +352,49 @@ function App() {
       setApiKeyStatus("error");
       setApiKeyError(String(e));
     }
+  };
+
+  const addCustomModel = () => {
+    if (!settings) return;
+    const modelId = normalizeModelId(customModelDraft);
+    const validationError = modelIdError(modelId);
+    if (validationError) {
+      setCustomModelError(validationError);
+      return;
+    }
+
+    const customModels = settings.custom_models || {};
+    const providerModels = customModels[settings.provider] || [];
+    const isBuiltIn = builtInModels(settings.provider).some((model) => model.value === modelId);
+    setSettings({
+      ...settings,
+      model: modelId,
+      custom_models: {
+        ...customModels,
+        [settings.provider]: isBuiltIn || providerModels.includes(modelId)
+          ? providerModels
+          : [...providerModels, modelId],
+      },
+    });
+    setCustomModelDraft("");
+    setCustomModelError(null);
+    setCustomModelNotice(
+      isBuiltIn
+        ? `${modelId} 已在内置列表中，已为你选中`
+        : `${modelId} 已添加并选中`,
+    );
+    setAddingCustomModel(false);
+  };
+
+  const removeCustomModel = (modelId: string) => {
+    if (!settings) return;
+    const customModels = settings.custom_models || {};
+    const remaining = (customModels[settings.provider] || []).filter((id) => id !== modelId);
+    setSettings({
+      ...settings,
+      model: settings.model === modelId ? DEFAULT_MODELS[settings.provider] : settings.model,
+      custom_models: { ...customModels, [settings.provider]: remaining },
+    });
   };
 
   const activeApiKey = settings ? (
@@ -498,6 +574,10 @@ function App() {
               <select value={settings.provider} onChange={(e) => {
                 const p = e.target.value;
                 setSettings({ ...settings, provider: p, model: DEFAULT_MODELS[p] || "gpt-4o-transcribe" });
+                setAddingCustomModel(false);
+                setCustomModelDraft("");
+                setCustomModelError(null);
+                setCustomModelNotice(null);
                 setApiKeyStatus("untested");
                 setApiKeyError(null);
               }} className="w-full">
@@ -524,12 +604,81 @@ function App() {
             <div className="section-title">识别设置</div>
             <div className="glass-card p-4 space-y-3">
               <div>
-                <label className="block text-xs mb-1" style={{ color: "var(--text-secondary)" }}>模型</label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-xs" style={{ color: "var(--text-secondary)" }}>模型</label>
+                  <button
+                    type="button"
+                    className="text-xs font-medium"
+                    style={{ color: "var(--accent)" }}
+                    onClick={() => {
+                      setAddingCustomModel((value) => !value);
+                      setCustomModelError(null);
+                      setCustomModelNotice(null);
+                    }}
+                  >
+                    {addingCustomModel ? "取消" : "+ 添加模型"}
+                  </button>
+                </div>
                 <select value={settings.model} onChange={(e) => setSettings({ ...settings, model: e.target.value })} className="w-full">
-                  {(settings.provider === "gemini" ? GEMINI_MODELS : settings.provider === "siliconflow" ? SILICONFLOW_MODELS : OPENAI_MODELS).map((m) => (
-                    <option key={m.value} value={m.value}>{m.label}</option>
-                  ))}
+                  <optgroup label="内置模型">
+                    {builtInModels(settings.provider).map((m) => (
+                      <option key={m.value} value={m.value}>{m.label}</option>
+                    ))}
+                  </optgroup>
+                  {(settings.custom_models?.[settings.provider] || []).length > 0 && (
+                    <optgroup label="自定义模型">
+                      {(settings.custom_models?.[settings.provider] || []).map((modelId) => (
+                        <option key={modelId} value={modelId}>{modelId}</option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {![
+                    ...builtInModels(settings.provider).map((model) => model.value),
+                    ...(settings.custom_models?.[settings.provider] || []),
+                  ].includes(settings.model) && (
+                    <option value={settings.model}>{settings.model}（当前）</option>
+                  )}
                 </select>
+                {addingCustomModel && (
+                  <div className="custom-model-editor">
+                    <div className="custom-model-row">
+                      <input
+                        value={customModelDraft}
+                        onChange={(e) => {
+                          setCustomModelDraft(e.target.value);
+                          setCustomModelError(null);
+                          setCustomModelNotice(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            addCustomModel();
+                          }
+                        }}
+                        placeholder="例如：gpt-4o-transcribe"
+                        className="min-w-0 flex-1"
+                        autoFocus
+                      />
+                      <button type="button" onClick={addCustomModel} className="btn-secondary custom-model-add">添加</button>
+                    </div>
+                    <p className="text-xs mt-1" style={{ color: customModelError ? "var(--red)" : "var(--text-secondary)" }}>
+                      {customModelError || "填写服务商提供的完整模型 ID"}
+                    </p>
+                  </div>
+                )}
+                {customModelNotice && (
+                  <p className="text-xs mt-2" style={{ color: "var(--green)" }}>✓ {customModelNotice}</p>
+                )}
+                {(settings.custom_models?.[settings.provider] || []).length > 0 && (
+                  <div className="custom-model-list">
+                    {(settings.custom_models?.[settings.provider] || []).map((modelId) => (
+                      <div key={modelId} className="custom-model-item">
+                        <span title={modelId}>{modelId}</span>
+                        <button type="button" onClick={() => removeCustomModel(modelId)} aria-label={`删除模型 ${modelId}`}>×</button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
               <div>
                 <label className="block text-xs mb-1" style={{ color: "var(--text-secondary)" }}>语言</label>

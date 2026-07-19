@@ -13,6 +13,8 @@ export interface AppSettings {
   gemini_api_key: string;
   siliconflow_api_key: string;
   model: string;
+  /** User-added model IDs, grouped by provider. */
+  custom_models: Record<string, string[]>;
   language: string;
   shortcut: string;
   sound_enabled: boolean;

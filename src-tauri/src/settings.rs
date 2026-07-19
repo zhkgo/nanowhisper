@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -13,6 +14,9 @@ pub struct AppSettings {
     pub siliconflow_api_key: String,
     #[serde(default = "default_model")]
     pub model: String,
+    /// User-added model IDs, grouped by provider.
+    #[serde(default)]
+    pub custom_models: HashMap<String, Vec<String>>,
     #[serde(default = "default_language")]
     pub language: String,
     #[serde(default = "default_shortcut")]
@@ -63,6 +67,7 @@ impl Default for AppSettings {
             gemini_api_key: String::new(),
             siliconflow_api_key: String::new(),
             model: default_model(),
+            custom_models: HashMap::new(),
             language: default_language(),
             shortcut: default_shortcut(),
             sound_enabled: default_sound_enabled(),
@@ -92,5 +97,19 @@ pub fn save_settings(settings: &AppSettings) {
     let path = dir.join("settings.json");
     if let Ok(json) = serde_json::to_string_pretty(settings) {
         let _ = std::fs::write(&path, json);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AppSettings;
+
+    #[test]
+    fn legacy_settings_default_to_no_custom_models() {
+        let settings: AppSettings =
+            serde_json::from_str(r#"{"provider":"openai","model":"whisper-1"}"#).unwrap();
+
+        assert_eq!(settings.model, "whisper-1");
+        assert!(settings.custom_models.is_empty());
     }
 }
