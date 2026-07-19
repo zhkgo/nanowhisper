@@ -63,7 +63,12 @@ pub fn request_microphone() -> bool {
 }
 
 #[tauri::command]
-pub async fn validate_api_key(app: AppHandle, api_key: String, provider: String) -> Result<(), String> {
+pub async fn validate_api_key(
+    app: AppHandle,
+    api_key: String,
+    provider: String,
+    workspace_id: Option<String>,
+) -> Result<(), String> {
     let client = app
         .try_state::<reqwest::Client>()
         .ok_or("HTTP client not initialized")?;
@@ -74,6 +79,13 @@ pub async fn validate_api_key(app: AppHandle, api_key: String, provider: String)
         "siliconflow" => crate::transcribe::validate_siliconflow_api_key(&client, &api_key)
             .await
             .map_err(|e| e.to_string()),
+        "aliyun" => crate::aliyun::validate_api_key(
+            &api_key,
+            workspace_id.as_deref().unwrap_or_default(),
+            "fun-asr-realtime",
+        )
+        .await
+        .map_err(|e| e.to_string()),
         _ => crate::transcribe::validate_api_key(&client, &api_key)
             .await
             .map_err(|e| e.to_string()),
@@ -148,6 +160,8 @@ pub async fn retry_transcription(
         &settings.gemini_api_key
     } else if is_siliconflow {
         &settings.siliconflow_api_key
+    } else if settings.provider == "aliyun" {
+        &settings.aliyun_api_key
     } else {
         &settings.api_key
     };
@@ -172,6 +186,16 @@ pub async fn retry_transcription(
         transcribe::transcribe_siliconflow(&client, active_key, &settings.model, wav_data, lang)
             .await
             .map_err(|e| e.to_string())?
+    } else if settings.provider == "aliyun" {
+        crate::aliyun::transcribe_wav(
+            active_key,
+            &settings.aliyun_workspace_id,
+            &settings.model,
+            wav_data,
+            &settings.language,
+        )
+        .await
+        .map_err(|e| e.to_string())?
     } else {
         // Use custom vocabulary as prompt if provided
         let prompt = if settings.custom_vocabulary.is_empty() {

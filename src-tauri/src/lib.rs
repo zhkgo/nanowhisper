@@ -1,3 +1,4 @@
+mod aliyun;
 mod commands;
 mod history;
 mod hotkey;
@@ -69,21 +70,30 @@ fn macos_cursor_screen_bounds() -> Option<(f64, f64, f64, f64)> {
 
     #[repr(C)]
     #[derive(Copy, Clone)]
-    struct CGPoint { x: f64, y: f64 }
+    struct CGPoint {
+        x: f64,
+        y: f64,
+    }
     unsafe impl Encode for CGPoint {
         const ENCODING: Encoding =
             Encoding::Struct("CGPoint", &[Encoding::Double, Encoding::Double]);
     }
     #[repr(C)]
     #[derive(Copy, Clone)]
-    struct CGSize { width: f64, height: f64 }
+    struct CGSize {
+        width: f64,
+        height: f64,
+    }
     unsafe impl Encode for CGSize {
         const ENCODING: Encoding =
             Encoding::Struct("CGSize", &[Encoding::Double, Encoding::Double]);
     }
     #[repr(C)]
     #[derive(Copy, Clone)]
-    struct CGRect { origin: CGPoint, size: CGSize }
+    struct CGRect {
+        origin: CGPoint,
+        size: CGSize,
+    }
     unsafe impl Encode for CGRect {
         const ENCODING: Encoding =
             Encoding::Struct("CGRect", &[CGPoint::ENCODING, CGSize::ENCODING]);
@@ -93,7 +103,9 @@ fn macos_cursor_screen_bounds() -> Option<(f64, f64, f64, f64)> {
         let mouse: CGPoint = msg_send![AnyClass::get(c"NSEvent")?, mouseLocation];
         let screens: *mut AnyObject = msg_send![AnyClass::get(c"NSScreen")?, screens];
         let count: usize = msg_send![screens, count];
-        if count == 0 { return None; }
+        if count == 0 {
+            return None;
+        }
 
         // Main screen height for Y-axis flip (macOS bottom-left → Tauri top-left)
         let main: *mut AnyObject = msg_send![screens, objectAtIndex: 0usize];
@@ -193,6 +205,7 @@ pub fn run() {
             // Initialize audio recorder
             let recorder = Arc::new(AudioRecorder::new());
             app.manage(recorder.clone());
+            app.manage(aliyun::AliyunStreamState::default());
 
             // Initialize shared HTTP client
             let http_client = reqwest::Client::new();
@@ -230,10 +243,9 @@ pub fn run() {
             let separator = tauri::menu::PredefinedMenuItem::separator(app)?;
             let menu = tauri::menu::Menu::with_items(app, &[&show_i, &separator, &quit_i])?;
 
-            let tray_icon = tauri::image::Image::from_bytes(
-                include_bytes!("../icons/tray-icon.png"),
-            )
-            .expect("Failed to load tray icon");
+            let tray_icon =
+                tauri::image::Image::from_bytes(include_bytes!("../icons/tray-icon.png"))
+                    .expect("Failed to load tray icon");
 
             tauri::tray::TrayIconBuilder::new()
                 .icon(tray_icon)
@@ -294,9 +306,17 @@ pub fn run() {
                 let _ = w.show();
             }
 
-            log::info!("App started. Provider: {}, Shortcut: {}", settings.provider, settings.shortcut);
+            log::info!(
+                "App started. Provider: {}, Shortcut: {}",
+                settings.provider,
+                settings.shortcut
+            );
             let active_key_set = if settings.provider == "gemini" {
                 !settings.gemini_api_key.is_empty()
+            } else if settings.provider == "siliconflow" {
+                !settings.siliconflow_api_key.is_empty()
+            } else if settings.provider == "aliyun" {
+                !settings.aliyun_api_key.is_empty() && !settings.aliyun_workspace_id.is_empty()
             } else {
                 !settings.api_key.is_empty()
             };
@@ -443,7 +463,10 @@ fn start_recording(app_handle: &tauri::AppHandle) {
     let (pos_x, pos_y) = if let (Some(rx), Some(ry)) = (saved.overlay_rx, saved.overlay_ry) {
         (sx + rx * sw, sy + ry * sh)
     } else {
-        (sx + (sw - OVERLAY_WIDTH) / 2.0, sy + sh - OVERLAY_HEIGHT - OVERLAY_BOTTOM_OFFSET)
+        (
+            sx + (sw - OVERLAY_WIDTH) / 2.0,
+            sy + sh - OVERLAY_HEIGHT - OVERLAY_BOTTOM_OFFSET,
+        )
     };
 
     // Hide main window to prevent it from appearing when overlay activates the app
@@ -479,10 +502,26 @@ fn start_recording(app_handle: &tauri::AppHandle) {
         Err(e) => log::error!("Failed to create overlay: {}", e),
     }
 
-    // Start recording FIRST to minimize latency, then play sound
-    // The sound will be recorded but we'll trim the first ~200ms to remove it
+    // Register the Aliyun session before the recorder becomes visible as
+    // active. This prevents a very fast hotkey release from stopping the
+    // recorder before its WebSocket control state has been stored.
+    let is_aliyun = saved.provider == "aliyun";
+    if is_aliyun {
+        let aliyun = app_handle.state::<aliyun::AliyunStreamState>();
+        if let Err(e) = aliyun.start(app_handle, recorder.inner().clone(), saved.clone()) {
+            close_overlay(app_handle);
+            let _ = app_handle.emit("transcription-error", e.to_string());
+            return;
+        }
+    }
+
+    // Start recording, then play sound. The sound will be recorded but we'll
+    // trim the first ~200ms to remove it.
     if let Err(e) = recorder.start(app_handle.clone()) {
         log::error!("Failed to start recording: {}", e);
+        if is_aliyun {
+            app_handle.state::<aliyun::AliyunStreamState>().cancel();
+        }
         close_overlay(app_handle);
         // Emit error to frontend
         let _ = app_handle.emit("transcription-error", e.to_string());
@@ -490,7 +529,9 @@ fn start_recording(app_handle: &tauri::AppHandle) {
     }
     log::info!("Recording started");
 
-    start_live_transcription(app_handle, recorder.inner().clone());
+    if !is_aliyun {
+        start_live_transcription(app_handle, recorder.inner().clone());
+    }
 
     // Play start sound AFTER recording starts (async, will be trimmed later)
     if saved.sound_enabled {
@@ -533,6 +574,13 @@ fn stop_and_transcribe(app_handle: &tauri::AppHandle) {
         audio.sample_rate
     );
 
+    let settings = settings::get_settings();
+    let aliyun_final = if settings.provider == "aliyun" {
+        app_handle.state::<aliyun::AliyunStreamState>().stop(&audio)
+    } else {
+        None
+    };
+
     // Play stop sound AFTER mic is closed (async, won't be recorded)
     if settings::get_settings().sound_enabled {
         sound::play_stop_sound();
@@ -569,12 +617,13 @@ fn stop_and_transcribe(app_handle: &tauri::AppHandle) {
     }
     let audio_path_str = audio_path.to_string_lossy().to_string();
 
-    let settings = settings::get_settings();
     let is_gemini = settings.provider == "gemini";
     let active_key = if is_gemini {
         settings.gemini_api_key.clone()
     } else if settings.provider == "siliconflow" {
         settings.siliconflow_api_key.clone()
+    } else if settings.provider == "aliyun" {
+        settings.aliyun_api_key.clone()
     } else {
         settings.api_key.clone()
     };
@@ -611,10 +660,20 @@ fn stop_and_transcribe(app_handle: &tauri::AppHandle) {
             Some(language.as_str())
         };
 
-        let result = if is_gemini {
+        let result = if let Some(result_rx) = aliyun_final {
+            result_rx
+                .await
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("阿里云实时识别任务未返回结果")))
+        } else if settings.provider == "aliyun" {
+            // Never fall through to the OpenAI branch when Aliyun is selected.
+            // A missing live session is a local state error, not a reason to
+            // send the audio to another provider.
+            Err(anyhow::anyhow!("阿里云实时识别会话未建立，未调用 OpenAI"))
+        } else if is_gemini {
             transcribe::transcribe_gemini(&http_client, &active_key, &model, wav_data, lang).await
         } else if is_siliconflow {
-            transcribe::transcribe_siliconflow(&http_client, &active_key, &model, wav_data, lang).await
+            transcribe::transcribe_siliconflow(&http_client, &active_key, &model, wav_data, lang)
+                .await
         } else {
             // Build prompt from custom vocabulary if provided
             let prompt = if custom_vocabulary.is_empty() {
@@ -622,7 +681,8 @@ fn stop_and_transcribe(app_handle: &tauri::AppHandle) {
             } else {
                 Some(custom_vocabulary.as_str())
             };
-            transcribe::transcribe_audio(&http_client, &active_key, &model, wav_data, lang, prompt).await
+            transcribe::transcribe_audio(&http_client, &active_key, &model, wav_data, lang, prompt)
+                .await
         };
 
         match result {
@@ -645,7 +705,7 @@ fn stop_and_transcribe(app_handle: &tauri::AppHandle) {
 
                 // Save to history
                 let _ = history.add_entry(&text, &model, duration_ms, Some(&audio_path_str));
-                
+
                 // Enforce history limit (FIFO)
                 let settings = crate::settings::get_settings();
                 if settings.history_limit > 0 {
@@ -658,7 +718,7 @@ fn stop_and_transcribe(app_handle: &tauri::AppHandle) {
                 // Save failed entry to history so user can retry
                 let error_text = format!("[Error: {}]", e);
                 let _ = history.add_entry(&error_text, &model, duration_ms, Some(&audio_path_str));
-                
+
                 // Enforce history limit (FIFO)
                 let settings = crate::settings::get_settings();
                 if settings.history_limit > 0 {
@@ -682,6 +742,7 @@ fn cancel_recording(app_handle: &tauri::AppHandle) {
         LIVE_TRANSCRIPTION_SESSION.fetch_add(1, Ordering::SeqCst);
         unregister_escape(app_handle);
         recorder.cancel();
+        app_handle.state::<aliyun::AliyunStreamState>().cancel();
         close_overlay(app_handle);
     }
 }

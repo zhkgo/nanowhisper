@@ -12,6 +12,10 @@ pub struct AppSettings {
     pub gemini_api_key: String,
     #[serde(default)]
     pub siliconflow_api_key: String,
+    #[serde(default)]
+    pub aliyun_api_key: String,
+    #[serde(default)]
+    pub aliyun_workspace_id: String,
     #[serde(default = "default_model")]
     pub model: String,
     /// User-added model IDs, grouped by provider.
@@ -66,6 +70,8 @@ impl Default for AppSettings {
             api_key: default_api_key(),
             gemini_api_key: String::new(),
             siliconflow_api_key: String::new(),
+            aliyun_api_key: String::new(),
+            aliyun_workspace_id: String::new(),
             model: default_model(),
             custom_models: HashMap::new(),
             language: default_language(),

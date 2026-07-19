@@ -12,6 +12,8 @@ export interface AppSettings {
   api_key: string;
   gemini_api_key: string;
   siliconflow_api_key: string;
+  aliyun_api_key: string;
+  aliyun_workspace_id: string;
   model: string;
   /** User-added model IDs, grouped by provider. */
   custom_models: Record<string, string[]>;

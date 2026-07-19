@@ -24,14 +24,20 @@ const SILICONFLOW_MODELS = [
   { value: "FunAudioLLM/SenseVoiceSmall", label: "SenseVoice Small (免费)" },
   { value: "TeleAI/TeleSpeechASR", label: "TeleSpeech ASR" },
 ];
+const ALIYUN_MODELS = [
+  { value: "fun-asr-realtime", label: "Fun-ASR Realtime（推荐）" },
+  { value: "paraformer-realtime-v2", label: "Paraformer Realtime v2" },
+];
 const DEFAULT_MODELS: Record<string, string> = {
   openai: "gpt-4o-transcribe",
   gemini: "gemini-3-flash-preview",
   siliconflow: "FunAudioLLM/SenseVoiceSmall",
+  aliyun: "fun-asr-realtime",
 };
 function builtInModels(provider: string) {
   if (provider === "gemini") return GEMINI_MODELS;
   if (provider === "siliconflow") return SILICONFLOW_MODELS;
+  if (provider === "aliyun") return ALIYUN_MODELS;
   return OPENAI_MODELS;
 }
 
@@ -244,8 +250,8 @@ function App() {
   const loadSettings = useCallback(async () => {
     const s = await invoke<AppSettings>("get_settings");
     setSettings(s);
-    const key = s.provider === "gemini" ? s.gemini_api_key : s.provider === "siliconflow" ? s.siliconflow_api_key : s.api_key;
-    if (!key) setView("onboarding");
+    const key = s.provider === "gemini" ? s.gemini_api_key : s.provider === "siliconflow" ? s.siliconflow_api_key : s.provider === "aliyun" ? s.aliyun_api_key : s.api_key;
+    if (!key || (s.provider === "aliyun" && !s.aliyun_workspace_id)) setView("onboarding");
   }, []);
 
   const checkPermissions = useCallback(async () => {
@@ -346,7 +352,7 @@ function App() {
     setApiKeyStatus("testing");
     setApiKeyError(null);
     try {
-      await invoke("validate_api_key", { apiKey: key, provider });
+      await invoke("validate_api_key", { apiKey: key, provider, workspaceId: settings?.aliyun_workspace_id || null });
       setApiKeyStatus("ok");
     } catch (e) {
       setApiKeyStatus("error");
@@ -400,6 +406,7 @@ function App() {
   const activeApiKey = settings ? (
     settings.provider === "gemini" ? settings.gemini_api_key :
     settings.provider === "siliconflow" ? settings.siliconflow_api_key :
+    settings.provider === "aliyun" ? settings.aliyun_api_key :
     settings.api_key
   ) : "";
 
@@ -460,10 +467,27 @@ function App() {
               className="w-full mb-3"
             >
               <option value="siliconflow">硅基流动 (推荐，有免费额度)</option>
+              <option value="aliyun">阿里云百炼（实时识别）</option>
               <option value="openai">OpenAI</option>
               <option value="gemini">Gemini</option>
             </select>
-            {settings.provider === "gemini" ? (
+            {settings.provider === "aliyun" ? (
+              <div className="space-y-2">
+                <input
+                  type="password"
+                  value={settings.aliyun_api_key}
+                  onChange={(e) => { setSettings({ ...settings, aliyun_api_key: e.target.value }); setApiKeyStatus("untested"); setApiKeyError(null); }}
+                  placeholder="阿里云 DashScope API Key（sk-...）"
+                  className="w-full"
+                />
+                <input
+                  value={settings.aliyun_workspace_id}
+                  onChange={(e) => { setSettings({ ...settings, aliyun_workspace_id: e.target.value }); setApiKeyStatus("untested"); setApiKeyError(null); }}
+                  placeholder="Workspace ID（必填）"
+                  className="w-full"
+                />
+              </div>
+            ) : settings.provider === "gemini" ? (
               <input
                 type="password"
                 value={settings.gemini_api_key}
@@ -582,10 +606,16 @@ function App() {
                 setApiKeyError(null);
               }} className="w-full">
                 <option value="siliconflow">硅基流动</option>
+                <option value="aliyun">阿里云百炼（实时识别）</option>
                 <option value="openai">OpenAI</option>
                 <option value="gemini">Gemini</option>
               </select>
-              {settings.provider === "gemini" ? (
+              {settings.provider === "aliyun" ? (
+                <div className="space-y-2">
+                  <input type="password" value={settings.aliyun_api_key} onChange={(e) => { setSettings({ ...settings, aliyun_api_key: e.target.value }); setApiKeyStatus("untested"); setApiKeyError(null); }} placeholder="阿里云 DashScope API Key" className="w-full" />
+                  <input value={settings.aliyun_workspace_id} onChange={(e) => { setSettings({ ...settings, aliyun_workspace_id: e.target.value }); setApiKeyStatus("untested"); setApiKeyError(null); }} placeholder="Workspace ID（必填）" className="w-full" />
+                </div>
+              ) : settings.provider === "gemini" ? (
                 <input type="password" value={settings.gemini_api_key} onChange={(e) => { setSettings({ ...settings, gemini_api_key: e.target.value }); setApiKeyStatus("untested"); setApiKeyError(null); }} placeholder="Gemini API 密钥" className="w-full" />
               ) : settings.provider === "siliconflow" ? (
                 <input type="password" value={settings.siliconflow_api_key} onChange={(e) => { setSettings({ ...settings, siliconflow_api_key: e.target.value }); setApiKeyStatus("untested"); setApiKeyError(null); }} placeholder="硅基流动 API 密钥" className="w-full" />
